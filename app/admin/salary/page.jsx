@@ -1,8 +1,9 @@
 "use client";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { useApp } from "../../../lib/context";
 import { useLang } from "../../../lib/LangContext";
+import { getTodayBS } from "../../../lib/calendar";
 import SalarySettingModal from "@/components/SalarySettingModal";
 
 const MONTHS = [
@@ -24,32 +25,17 @@ const YEARS = Array.from({ length: 10 }, (_, i) => String(2080 + i));
 
 const API = process.env.NEXT_PUBLIC_API_URL || "https://mirmire.onrender.com";
 
-// Approximate AD → BS current month/year (BS months start around these AD dates).
-// Used only for the default selection; the user can still change it.
-const BS_MONTH_STARTS = [
-  [4, 14], [5, 15], [6, 15], [7, 17], [8, 17], [9, 17],
-  [10, 18], [11, 17], [12, 16], [1, 14], [2, 12], [3, 14],
-];
-
-function getCurrentBS() {
-  const now = new Date();
-  const m = now.getMonth() + 1;
-  const d = now.getDate();
-  let idx = 0;
-  for (let i = 0; i < 12; i++) {
-    const [sm, sd] = BS_MONTH_STARTS[i];
-    if (m > sm || (m === sm && d >= sd)) idx = i;
+// Default pay period = today's BS month/year (same calendar helper the Settings page uses)
+function getDefaultPeriod() {
+  try {
+    const today = getTodayBS();
+    const first = Number(YEARS[0]);
+    const last = Number(YEARS[YEARS.length - 1]);
+    const year = Math.min(last, Math.max(first, Number(today.year)));
+    return { month: MONTHS[today.month - 1] || MONTHS[0], year: String(year) };
+  } catch {
+    return { month: MONTHS[0], year: YEARS[0] };
   }
-  // Jan 1 → Baishakh 1 falls in BS year (AD + 56) until Apr 14, then AD + 57
-  const beforeNewYear = m < 4 || (m === 4 && d < 14);
-  let year = now.getFullYear() + (beforeNewYear ? 56 : 57);
-  // months Poush..Chaitra that fall in Jan–Apr belong to AD+56
-  if (idx >= 8 || idx === 11) year = now.getFullYear() + (m >= 4 && m <= 12 ? 57 : 56);
-  const y = String(year);
-  return {
-    month: MONTHS[idx],
-    year: YEARS.includes(y) ? y : YEARS[YEARS.length - 1],
-  };
 }
 
 const ROLE_COLORS = {
@@ -58,6 +44,12 @@ const ROLE_COLORS = {
   accountant: "bg-emerald-100 text-emerald-700 border-emerald-200",
   helper: "bg-violet-100 text-violet-700 border-violet-200",
   staff: "bg-pink-100 text-pink-700 border-pink-200",
+};
+
+const BANNER_STYLES = {
+  error: "bg-red-50 border-red-200 text-red-700",
+  success: "bg-emerald-50 border-emerald-200 text-emerald-700",
+  warning: "bg-amber-50 border-amber-200 text-amber-700",
 };
 
 const TEXT = {
@@ -81,6 +73,7 @@ const TEXT = {
     tableTitle: "Staff Salary Table",
     tableDesc: "Edit salary, bonus and overtime hours per employee",
     loading: "Loading users…",
+    loadingData: "Loading data…",
     noUsers: "No users found",
     colNum: "#",
     colName: "Name",
@@ -88,15 +81,33 @@ const TEXT = {
     colBaseSalary: "Base Salary (NPR)",
     colSSF: "Social Security Fund",
     colContribution: "Staff Contribution",
+    colSSFOffice: "SSF Office",
     colBonus: "Bonus (NPR)",
     colOvertimeHrs: "Overtime (hrs)",
     colOvertimePay: "Overtime Pay",
     colTotal: "Total",
+    colAction: "Action",
     grandTotal: "Grand Total",
     bonus: "Bonus",
     save: "Save",
+    saving: "Saving…",
     receipt: "View Receipt",
     hr: "hr",
+    hrs: "hrs",
+    enableOt: "Enable OT rate",
+    unsaved: "Unsaved changes — receipts show the last saved values",
+    discardConfirm: "You have unsaved changes. Switch the pay period and discard them?",
+    saved: (m, y) => `Salaries saved for ${m} ${y}.`,
+    saveFailed: "Could not save salaries. Please try again.",
+    loadFailed: "Could not load salary data. Please refresh and try again.",
+    sessionExpired: "Your session has expired. Please log in again.",
+    overtimeLoadFailed:
+      "Overtime from attendance could not be loaded, so overtime hours show 0. Check the values before saving.",
+    receiptNeedsSave: "Save this employee's salary before viewing the receipt.",
+    receiptFailed: "Could not load the receipt. Please try again.",
+    settingsSaved: "Salary settings saved.",
+    settingsSaveFailed: "Could not save salary settings. Please try again.",
+    sheetStorageFailed: "Could not open the sheet in this browser. Please try again.",
   },
   np: {
     breadcrumbAdmin: "एडमिन",
@@ -118,6 +129,7 @@ const TEXT = {
     tableTitle: "कर्मचारी तलब तालिका",
     tableDesc: "प्रत्येक कर्मचारीको तलब, बोनस र ओभरटाइम घण्टा सम्पादन गर्नुस्",
     loading: "प्रयोगकर्ता लोड हुँदैछ…",
+    loadingData: "डेटा लोड हुँदैछ…",
     noUsers: "कुनै प्रयोगकर्ता भेटिएन",
     colNum: "क्र.सं.",
     colName: "नाम",
@@ -125,17 +137,54 @@ const TEXT = {
     colBaseSalary: "आधार तलब (रु.)",
     colSSF: "सामाजिक सुरक्षा कोष",
     colContribution: "कर्मचारी योगदान",
+    colSSFOffice: "SSF कार्यालय",
     colBonus: "बोनस (रु.)",
     colOvertimeHrs: "ओभरटाइम (घण्टा)",
     colOvertimePay: "ओभरटाइम भुक्तानी",
     colTotal: "जम्मा",
+    colAction: "कार्य",
     grandTotal: "महाजम्मा",
     bonus: "बोनस",
     save: "सुरक्षित",
+    saving: "सुरक्षित गर्दै…",
     receipt: "रसिद हेर्नुहोस्",
     hr: "घण्टा",
+    hrs: "घण्टा",
+    enableOt: "ओभरटाइम दर सक्रिय गर्नुस्",
+    unsaved: "सुरक्षित नगरिएका परिवर्तन — रसिदमा पछिल्लो सुरक्षित मान देखिन्छ",
+    discardConfirm: "सुरक्षित नगरिएका परिवर्तन छन्। अवधि बदलेर ती हटाउने?",
+    saved: (m, y) => `${m} ${y} को तलब सुरक्षित भयो।`,
+    saveFailed: "तलब सुरक्षित गर्न सकिएन। फेरि प्रयास गर्नुहोस्।",
+    loadFailed: "तलब डेटा लोड गर्न सकिएन। पेज रिफ्रेस गरी फेरि प्रयास गर्नुहोस्।",
+    sessionExpired: "तपाईंको सत्र समाप्त भयो। कृपया फेरि लगइन गर्नुहोस्।",
+    overtimeLoadFailed:
+      "हाजिरीबाट ओभरटाइम लोड हुन सकेन, त्यसैले ओभरटाइम घण्टा ० देखिएको छ। सुरक्षित गर्नु अघि जाँच गर्नुहोस्।",
+    receiptNeedsSave: "रसिद हेर्नु अघि यो कर्मचारीको तलब सुरक्षित गर्नुहोस्।",
+    receiptFailed: "रसिद लोड गर्न सकिएन। फेरि प्रयास गर्नुहोस्।",
+    settingsSaved: "तलब सेटिङ सुरक्षित भयो।",
+    settingsSaveFailed: "तलब सेटिङ सुरक्षित गर्न सकिएन। फेरि प्रयास गर्नुहोस्।",
+    sheetStorageFailed: "यो ब्राउजरमा पाना खोल्न सकिएन। फेरि प्रयास गर्नुहोस्।",
   },
 };
+
+// ── helpers ──────────────────────────────────────────────────────────────────
+const fmt = (value) =>
+  Number(value || 0).toLocaleString("en-NP", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
+// Same rounding the backend uses (2 decimals)
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+const capitalize = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
+
+class ApiError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+  }
+}
 
 // ── shared fetch helper ───────────────────────────────────────────────────────
 async function apiFetch(path, token, options = {}) {
@@ -146,19 +195,45 @@ async function apiFetch(path, token, options = {}) {
       ...(options.body ? { "Content-Type": "application/json" } : {}),
     },
   });
-  if (!res.ok) throw new Error(`API error ${res.status}: ${path}`);
-  return res.json();
+  let body = null;
+  try {
+    body = await res.json();
+  } catch {
+    body = null;
+  }
+  if (!res.ok) {
+    throw new ApiError(
+      body?.message || `Request failed (${res.status})`,
+      res.status,
+    );
+  }
+  return body;
 }
 
+// 401 -> session message, other 4xx -> the server's own message, else the fallback
+function errorText(err, fallback, t) {
+  if (err?.status === 401) return t.sessionExpired;
+  if (err?.status >= 400 && err?.status < 500 && err.message) return err.message;
+  return fallback;
+}
+
+const normalizeSettings = (data, fallback = {}) => ({
+  bonusEnabled: Boolean(data?.bonusEnabled ?? fallback.bonusEnabled),
+  bonusAmount: Number(data?.bonusAmount ?? fallback.bonusAmount) || 0,
+  overtimeEnabled: Boolean(data?.overtimeEnabled ?? fallback.overtimeEnabled),
+  overtimeRate: Number(data?.overtimeRate ?? fallback.overtimeRate) || 0,
+});
+
 // ── build overrides from users + overtime list ────────────────────────────────
-function buildOverrides(users, overtimeList, bonusEnabled, bonusAmount) {
+// Bonus is intentionally NOT stored here: until the admin edits it (or it is loaded from a
+// saved record) every row follows the current bonus setting.
+function buildOverrides(users, overtimeList) {
   const overrides = {};
   users.forEach((u) => {
     const ot = overtimeList.find((o) => String(o._id) === String(u._id));
     overrides[u._id] = {
       salary: u.baseSalary || 0,
-      bonus: bonusEnabled ? bonusAmount : 0,
-      overtimeHours: ot ? Number(ot.overtimeHours) : 0,
+      overtimeHours: ot ? Number(ot.overtimeHours) || 0 : 0,
     };
   });
   return overrides;
@@ -171,15 +246,16 @@ export default function SalaryPage() {
   const { lang } = useLang();
   const t = TEXT[lang] || TEXT.en;
 
-  const [selectedMonth, setSelectedMonth] = useState(() => getCurrentBS().month);
-  const [selectedYear, setSelectedYear] = useState(() => getCurrentBS().year);
+  const [selectedMonth, setSelectedMonth] = useState(() => getDefaultPeriod().month);
+  const [selectedYear, setSelectedYear] = useState(() => getDefaultPeriod().year);
   const [salaryModal, setSalaryModal] = useState(false);
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [otLoading, setOtLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [banner, setBanner] = useState(null);
   const [userOverrides, setUserOverrides] = useState({});
   const [savedRows, setSavedRows] = useState({});
-  const [configLoaded, setConfigLoaded] = useState(false);
   const [settings, setSettings] = useState({
     bonusEnabled: false,
     bonusAmount: 0,
@@ -187,68 +263,80 @@ export default function SalaryPage() {
     overtimeRate: 0,
   });
 
-  // stable ref so async callbacks always read latest settings
-  const settingsRef = useRef(settings);
+  // latest translations for async callbacks (so a language switch doesn't trigger a refetch)
+  const tRef = useRef(t);
   useEffect(() => {
-    settingsRef.current = settings;
-  }, [settings]);
+    tRef.current = t;
+  }, [t]);
 
-  // track whether initial load has run
-  const initialLoadDone = useRef(false);
+  const bannerTimer = useRef(null);
+  const clearBannerTimer = useCallback(() => {
+    if (bannerTimer.current) clearTimeout(bannerTimer.current);
+  }, []);
+  const showBanner = useCallback(
+    (type, text, autoHideMs = 0) => {
+      clearBannerTimer();
+      setBanner({ type, text });
+      if (autoHideMs)
+        bannerTimer.current = setTimeout(() => setBanner(null), autoHideMs);
+    },
+    [clearBannerTimer],
+  );
+  useEffect(() => clearBannerTimer, [clearBannerTimer]);
 
-  // ── 1. fetch config once on mount ──────────────────────────────────────
+  // ── 1. fetch salary config once ────────────────────────────────────────
   useEffect(() => {
     if (!token) return;
+    let cancelled = false;
     apiFetch("/api/salary/config", token)
       .then((data) => {
-        if (data && !data.message) {
-          setSettings({
-            bonusEnabled: Boolean(data.bonusEnabled),
-            bonusAmount: data.bonusAmount || 0,
-            overtimeEnabled: Boolean(data.overtimeEnabled),
-            overtimeRate: data.overtimeRate || 0,
-          });
-        }
+        if (cancelled) return;
+        if (data && !data.message) setSettings(normalizeSettings(data));
       })
-      .catch(console.error)
-      .finally(() => setConfigLoaded(true)); // data fetch waits for config
-  }, [token]);
+      .catch((err) => {
+        console.error("Failed to load salary config:", err);
+        if (!cancelled)
+          showBanner("error", errorText(err, tRef.current.loadFailed, tRef.current));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, showBanner]);
 
-  // ── 2. fetch users + overtime + saved salaries (after config is loaded) ──
+  // ── 2. fetch users + overtime + saved salaries (on mount and period change) ──
   useEffect(() => {
-    if (!token || !configLoaded) return;
+    if (!token) return;
+    let cancelled = false;
 
-    const fetchAll = async () => {
-      setLoading(true);
-      setOtLoading(true);
-
+    (async () => {
       try {
         const monthIndex = MONTHS.indexOf(selectedMonth) + 1;
-
-        const [usersData, overtimeList, savedMonthly] = await Promise.all([
+        const [usersData, overtimeResult, savedMonthly] = await Promise.all([
           apiFetch("/api/users", token),
+          // overtime is optional: a failure is reported but doesn't block the page
           apiFetch(
             `/api/salary/overtime?nepaliYear=${selectedYear}&nepaliMonth=${monthIndex}`,
             token,
-          ).catch(() => []),
+          ).catch((err) => {
+            console.error("Overtime load failed:", err);
+            return null;
+          }),
+          // saved data must load, otherwise saving could silently overwrite a saved month
           apiFetch(
             `/api/salary/monthly?nepaliYear=${selectedYear}&nepaliMonth=${monthIndex}`,
             token,
-          ).catch(() => []),
+          ),
         ]);
+        if (cancelled) return;
 
-        const fetchedUsers = usersData.users || [];
-        const s = settingsRef.current;
-
-        setUsers(fetchedUsers);
-
-        const initialOverrides = buildOverrides(
-          fetchedUsers,
-          Array.isArray(overtimeList) ? overtimeList : [],
-          s.bonusEnabled,
-          s.bonusAmount,
+        // same rule as the backend: only active, non-admin employees are paid
+        const fetchedUsers = (usersData?.users || []).filter(
+          (u) => !u.isAdmin && u.isActive !== false,
         );
+        const overtimeList = Array.isArray(overtimeResult) ? overtimeResult : [];
         const saved = Array.isArray(savedMonthly) ? savedMonthly : [];
+
+        const initialOverrides = buildOverrides(fetchedUsers, overtimeList);
         saved.forEach((record) => {
           initialOverrides[record.employee] = {
             ...initialOverrides[record.employee],
@@ -257,102 +345,135 @@ export default function SalaryPage() {
             overtimeHours: record.overtimeHours,
           };
         });
+
+        setUsers(fetchedUsers);
         setUserOverrides(initialOverrides);
         setSavedRows(
-          Object.fromEntries(
-            saved.map((record) => [String(record.employee), true]),
-          ),
+          Object.fromEntries(saved.map((record) => [String(record.employee), true])),
         );
-
-        initialLoadDone.current = true;
-      } catch (error) {
-        console.error("fetchAll error:", error);
+        setDirty(false);
+        if (overtimeResult === null)
+          showBanner("warning", tRef.current.overtimeLoadFailed);
+      } catch (err) {
+        console.error("fetchAll error:", err);
+        if (cancelled) return;
+        setUsers([]);
+        setUserOverrides({});
+        setSavedRows({});
+        showBanner("error", errorText(err, tRef.current.loadFailed, tRef.current));
       } finally {
-        setLoading(false);
-        setOtLoading(false);
+        if (!cancelled) setLoading(false);
       }
-    };
+    })();
 
-    fetchAll();
-  }, [token, configLoaded, selectedMonth, selectedYear]);
+    return () => {
+      cancelled = true;
+    };
+  }, [token, selectedMonth, selectedYear, showBanner]);
 
   // ── handlers ─────────────────────────────────────────────────────────────
-  // Keep the raw typed value so empty fields and decimals (e.g. "1.") work while typing.
+  // Keep the raw typed text so a field can be cleared / typed with decimals; negatives are blocked.
   const handleOverride = (userId, field, rawValue) => {
+    const value = rawValue !== "" && Number(rawValue) < 0 ? "0" : rawValue;
     setUserOverrides((prev) => ({
       ...prev,
-      [userId]: { ...prev[userId], [field]: rawValue },
+      [userId]: { ...prev[userId], [field]: value },
     }));
+    setDirty(true);
   };
 
+  const changePeriod = (setter) => (e) => {
+    if (dirty && !window.confirm(t.discardConfirm)) return;
+    setLoading(true);
+    setDirty(false);
+    setBanner(null);
+    setter(e.target.value);
+  };
+
+  // Salary formula is unchanged: salary - staffContribution + bonus + overtime.
+  // Amounts are rounded to 2 decimals exactly like the backend so UI and saved totals match.
   const computeRow = (user) => {
-    const ov = userOverrides[user._id] || {
-      salary: user.baseSalary || 0,
-      bonus: 0,
-      overtimeHours: 0,
-    };
-    const salary = Number(ov.salary ?? user.baseSalary) || 0;
-    const socialSecurityFund = Math.round(salary * 0.2 * 100) / 100;
-    const staffContribution = Math.round(salary * 0.11 * 100) / 100;
+    const ov = userOverrides[user._id] || {};
+    const salary = Math.max(0, Number(ov.salary ?? user.baseSalary) || 0);
+    const socialSecurityFund = round2(salary * 0.2);
+    const staffContribution = round2(salary * 0.11);
     const bonus = settings.bonusEnabled
-      ? Number(ov.bonus ?? settings.bonusAmount) || 0
+      ? Math.max(0, Number(ov.bonus ?? settings.bonusAmount) || 0)
       : 0;
     const overtimeHours = settings.overtimeEnabled
-      ? Number(ov.overtimeHours) || 0
+      ? Math.max(0, Number(ov.overtimeHours) || 0)
       : 0;
     const overtime =
       settings.overtimeEnabled && settings.overtimeRate > 0
-        ? overtimeHours * settings.overtimeRate
+        ? round2(overtimeHours * settings.overtimeRate)
         : 0;
     return {
       salary,
       baseSalary: salary,
       socialSecurityFund,
       staffContribution,
+      // office share = SSF (20%) + staff contribution (11%); display only, not part of the total
+      ssfOffice: round2(socialSecurityFund + staffContribution),
       bonus,
       overtime,
       overtimePay: overtime,
       overtimeHours,
-      total: salary - staffContribution + bonus + overtime,
+      total: round2(salary - staffContribution + bonus + overtime),
     };
   };
 
-  const grandTotal = users.reduce((s, u) => s + computeRow(u).total, 0);
+  const computed = users.map((user) => ({ user, row: computeRow(user) }));
+  const grandTotal = round2(computed.reduce((s, c) => s + c.row.total, 0));
+  const totalBonus = round2(computed.reduce((s, c) => s + c.row.bonus, 0));
+  const totalOvertimePay = round2(computed.reduce((s, c) => s + c.row.overtime, 0));
+
+  const storeSheetData = (payload) => {
+    try {
+      sessionStorage.setItem("salarySheetData", JSON.stringify(payload));
+      return true;
+    } catch (err) {
+      console.error("Could not store sheet data:", err);
+      showBanner("error", t.sheetStorageFailed);
+      return false;
+    }
+  };
 
   const handleViewSheet = () => {
     const payload = {
+      mode: "sheet",
       month: selectedMonth,
       year: selectedYear,
       nepaliMonth: MONTHS.indexOf(selectedMonth) + 1,
       settings,
-      rows: users.map((u) => ({
+      rows: computed.map(({ user: u, row }) => ({
         id: u._id,
         name: u.fullName,
         role: u.role,
         email: u.email,
         biometricId: u.biometricId,
         employeeId: u.employeeId,
-        ...computeRow(u),
+        ...row,
       })),
     };
-    if (typeof window !== "undefined")
-      sessionStorage.setItem("salarySheetData", JSON.stringify(payload));
-    router.push("/admin/salary/sheet");
+    if (storeSheetData(payload)) router.push("/admin/salary/sheet");
   };
 
+  // Resolves to true when saved, false when the server rejected it (keeps the modal open).
   const handleSaveSettings = async (s) => {
     try {
-      await apiFetch("/api/salary/config", token, {
+      const savedConfig = await apiFetch("/api/salary/config", token, {
         method: "PUT",
         body: JSON.stringify(s),
       });
-    } catch (e) {
-      console.error("Failed to save salary config:", e);
+      setSettings(normalizeSettings(savedConfig, s));
+      showBanner("success", t.settingsSaved, 4000);
+      return true;
+    } catch (err) {
+      console.error("Failed to save salary config:", err);
+      showBanner("error", errorText(err, t.settingsSaveFailed, t));
+      return false;
     }
-    setSettings(s);
   };
-
-  const [saving, setSaving] = useState(false);
 
   const handleSaveAll = async () => {
     setSaving(true);
@@ -362,28 +483,36 @@ export default function SalaryPage() {
         body: JSON.stringify({
           nepaliYear: Number(selectedYear),
           nepaliMonth: MONTHS.indexOf(selectedMonth) + 1,
-          records: users.map((user) => {
-            const row = computeRow(user);
-            return {
-              employeeId: user._id,
-              baseSalary: row.baseSalary,
-              bonus: row.bonus,
-              overtimeHours: row.overtimeHours,
-            };
-          }),
+          records: computed.map(({ user, row }) => ({
+            employeeId: user._id,
+            baseSalary: row.baseSalary,
+            bonus: row.bonus,
+            overtimeHours: row.overtimeHours,
+          })),
         }),
       });
+      const records = result?.records || [];
       setSavedRows(
-        Object.fromEntries(
-          (result.records || []).map((record) => [
-            String(record.employee),
-            true,
-          ]),
-        ),
+        Object.fromEntries(records.map((record) => [String(record.employee), true])),
       );
+      // show exactly what the server stored
+      setUserOverrides((prev) => {
+        const next = { ...prev };
+        records.forEach((record) => {
+          next[record.employee] = {
+            ...next[record.employee],
+            salary: record.baseSalary,
+            bonus: record.bonus,
+            overtimeHours: record.overtimeHours,
+          };
+        });
+        return next;
+      });
+      setDirty(false);
+      showBanner("success", t.saved(selectedMonth, selectedYear), 5000);
     } catch (error) {
       console.error("Failed to save salaries:", error);
-      window.alert("Could not save salaries. Please try again.");
+      showBanner("error", errorText(error, t.saveFailed, t));
     } finally {
       setSaving(false);
     }
@@ -391,33 +520,37 @@ export default function SalaryPage() {
 
   const handleViewReceipt = async (user) => {
     try {
+      const monthIndex = MONTHS.indexOf(selectedMonth) + 1;
       const receipt = await apiFetch(
-        `/api/salary/receipt/${user._id}?nepaliYear=${selectedYear}&nepaliMonth=${MONTHS.indexOf(selectedMonth) + 1}`,
+        `/api/salary/receipt/${user._id}?nepaliYear=${selectedYear}&nepaliMonth=${monthIndex}`,
         token,
       );
-      sessionStorage.setItem(
-        "salarySheetData",
-        JSON.stringify({
-          month: selectedMonth,
-          year: selectedYear,
-          settings,
-          nepaliMonth: MONTHS.indexOf(selectedMonth) + 1,
-          rows: [
-            {
-              ...receipt,
-              id: receipt.employee,
-              name: receipt.name,
-              role: receipt.role,
-              salary: receipt.baseSalary,
-              overtime: receipt.overtimePay,
-            },
-          ],
-        }),
-      );
-      router.push("/admin/salary/sheet");
+      const stored = storeSheetData({
+        mode: "receipt",
+        month: selectedMonth,
+        year: selectedYear,
+        settings,
+        nepaliMonth: monthIndex,
+        rows: [
+          {
+            ...receipt,
+            id: receipt.employee,
+            name: receipt.name,
+            role: receipt.role,
+            salary: receipt.baseSalary,
+            overtime: receipt.overtimePay,
+          },
+        ],
+      });
+      if (stored) router.push("/admin/salary/sheet");
     } catch (error) {
       console.error("Could not load receipt:", error);
-      window.alert("Save this employee's salary before viewing the receipt.");
+      showBanner(
+        "error",
+        error?.status === 404
+          ? t.receiptNeedsSave
+          : errorText(error, t.receiptFailed, t),
+      );
     }
   };
 
@@ -428,11 +561,12 @@ export default function SalaryPage() {
     t.colBaseSalary,
     t.colSSF,
     t.colContribution,
+    t.colSSFOffice,
     t.colBonus,
     t.colOvertimeHrs,
     t.colOvertimePay,
     t.colTotal,
-    "Action",
+    t.colAction,
   ];
 
   // ── render ───────────────────────────────────────────────────────────────
@@ -454,7 +588,12 @@ export default function SalaryPage() {
             </h1>
             <p className="text-gray-500 text-sm mt-1">{t.pageDesc}</p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            {dirty && (
+              <span className="px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-700 text-xs font-medium">
+                {t.unsaved}
+              </span>
+            )}
             <button
               onClick={() => setSalaryModal(true)}
               className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white border border-gray-200 text-sm font-medium text-gray-600 hover:text-gray-900 hover:border-gray-400 transition-all shadow-sm"
@@ -485,11 +624,12 @@ export default function SalaryPage() {
               disabled={saving || loading || users.length === 0}
               className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-sm font-bold transition-all shadow-md shadow-emerald-200"
             >
-              {saving ? "Saving…" : t.save}
+              {saving ? t.saving : t.save}
             </button>
             <button
               onClick={handleViewSheet}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold transition-all shadow-md shadow-blue-200"
+              disabled={loading || users.length === 0}
+              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-bold transition-all shadow-md shadow-blue-200"
             >
               <svg
                 className="w-4 h-4"
@@ -509,6 +649,24 @@ export default function SalaryPage() {
           </div>
         </div>
 
+        {/* Messages */}
+        {banner && (
+          <div
+            role={banner.type === "error" ? "alert" : "status"}
+            className={`mb-6 flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${BANNER_STYLES[banner.type]}`}
+          >
+            <span>{banner.text}</span>
+            <button
+              type="button"
+              onClick={() => setBanner(null)}
+              aria-label="Dismiss"
+              className="text-xs font-semibold opacity-70 hover:opacity-100"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
         {/* Month / Year Selector */}
         <div className="bg-gray-50 border border-gray-200 rounded-2xl p-5 mb-6">
           <p className="text-xs font-semibold text-blue-600 uppercase tracking-widest mb-4">
@@ -521,7 +679,7 @@ export default function SalaryPage() {
               </label>
               <select
                 value={selectedMonth}
-                onChange={(e) => setSelectedMonth(e.target.value)}
+                onChange={changePeriod(setSelectedMonth)}
                 className="bg-white border border-gray-200 rounded-xl px-4 py-2.5 text-gray-800 text-sm focus:outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100 transition-all min-w-[160px] cursor-pointer shadow-sm"
               >
                 {MONTHS.map((m) => (
@@ -538,7 +696,7 @@ export default function SalaryPage() {
               </label>
               <select
                 value={selectedYear}
-                onChange={(e) => setSelectedYear(e.target.value)}
+                onChange={changePeriod(setSelectedYear)}
                 className="bg-white border border-gray-200 rounded-xl px-4 py-2.5 text-gray-800 text-sm focus:outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100 transition-all min-w-[120px] cursor-pointer shadow-sm"
               >
                 {YEARS.map((y) => (
@@ -549,19 +707,17 @@ export default function SalaryPage() {
               </select>
             </div>
 
-            {otLoading && (
+            {loading && (
               <div className="flex items-center gap-2 pb-0.5">
                 <div className="w-3 h-3 rounded-full border-2 border-violet-300 border-t-violet-600 animate-spin" />
-                <span className="text-xs text-violet-500">
-                  Loading overtime…
-                </span>
+                <span className="text-xs text-violet-500">{t.loadingData}</span>
               </div>
             )}
 
             <div className="flex items-end gap-2 pb-0.5">
               {settings.bonusEnabled && (
                 <span className="px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-medium">
-                  {t.bonus}: NPR {settings.bonusAmount.toLocaleString()}
+                  {t.bonus}: NPR {fmt(settings.bonusAmount)}
                 </span>
               )}
               {settings.overtimeEnabled && (
@@ -586,7 +742,7 @@ export default function SalaryPage() {
             },
             {
               label: t.totalPayroll,
-              value: `NPR ${grandTotal.toLocaleString()}`,
+              value: `NPR ${fmt(grandTotal)}`,
               suffix: t.forMonth(selectedMonth),
               color: "text-blue-600",
               bg: "bg-blue-50",
@@ -594,9 +750,7 @@ export default function SalaryPage() {
             },
             {
               label: t.bonusPool,
-              value: settings.bonusEnabled
-                ? `NPR ${(settings.bonusAmount * users.length).toLocaleString()}`
-                : t.disabled,
+              value: settings.bonusEnabled ? `NPR ${fmt(totalBonus)}` : t.disabled,
               suffix: "",
               color: "text-emerald-600",
               bg: "bg-emerald-50",
@@ -605,7 +759,7 @@ export default function SalaryPage() {
             {
               label: t.totalOvertime,
               value: settings.overtimeEnabled
-                ? `NPR ${users.reduce((s, u) => s + computeRow(u).overtime, 0).toLocaleString()}`
+                ? `NPR ${fmt(totalOvertimePay)}`
                 : t.disabled,
               suffix: "",
               color: "text-violet-600",
@@ -661,8 +815,7 @@ export default function SalaryPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
-                  {users.map((user, idx) => {
-                    const row = computeRow(user);
+                  {computed.map(({ user, row }, idx) => {
                     const ov = userOverrides[user._id] || {};
                     return (
                       <tr
@@ -688,8 +841,7 @@ export default function SalaryPage() {
                           <span
                             className={`px-2.5 py-1 rounded-lg text-xs font-medium border ${ROLE_COLORS[user.role] || "bg-gray-100 text-gray-600 border-gray-200"}`}
                           >
-                            {user.role?.charAt(0).toUpperCase() +
-                              user.role?.slice(1)}
+                            {capitalize(user.role)}
                           </span>
                         </td>
 
@@ -699,6 +851,7 @@ export default function SalaryPage() {
                             <input
                               type="number"
                               min="0"
+                              aria-label={`${t.colBaseSalary} - ${user.fullName}`}
                               value={ov.salary ?? user.baseSalary ?? 0}
                               onChange={(e) =>
                                 handleOverride(
@@ -712,10 +865,13 @@ export default function SalaryPage() {
                           </div>
                         </td>
                         <td className="px-5 py-4 text-sm text-gray-700 whitespace-nowrap">
-                          NPR {row.socialSecurityFund.toLocaleString()}
+                          NPR {fmt(row.socialSecurityFund)}
                         </td>
                         <td className="px-5 py-4 text-sm text-gray-700 whitespace-nowrap">
-                          NPR {row.staffContribution.toLocaleString()}
+                          NPR {fmt(row.staffContribution)}
+                        </td>
+                        <td className="px-5 py-4 text-sm text-gray-900 font-medium whitespace-nowrap">
+                          NPR {fmt(row.ssfOffice)}
                         </td>
 
                         <td className="px-5 py-4">
@@ -724,6 +880,7 @@ export default function SalaryPage() {
                             <input
                               type="number"
                               min="0"
+                              aria-label={`${t.colBonus} - ${user.fullName}`}
                               value={
                                 ov.bonus ??
                                 (settings.bonusEnabled
@@ -747,6 +904,7 @@ export default function SalaryPage() {
                           <div className="flex items-center gap-1.5">
                             <input
                               type="number"
+                              aria-label={`${t.colOvertimeHrs} - ${user.fullName}`}
                               value={ov.overtimeHours ?? 0}
                               onChange={(e) =>
                                 handleOverride(
@@ -768,17 +926,17 @@ export default function SalaryPage() {
                                   : "#6b7280",
                               }}
                             />
-                            <span className="text-xs text-gray-400">hrs</span>
+                            <span className="text-xs text-gray-400">{t.hrs}</span>
                           </div>
                         </td>
 
                         <td className="px-5 py-4 text-sm text-violet-600 font-medium whitespace-nowrap">
                           {settings.overtimeEnabled && row.overtime > 0 ? (
-                            `NPR ${row.overtime.toLocaleString()}`
+                            `NPR ${fmt(row.overtime)}`
                           ) : Number(ov.overtimeHours) > 0 &&
                             !settings.overtimeEnabled ? (
                             <span className="text-xs text-amber-500">
-                              Enable OT rate
+                              {t.enableOt}
                             </span>
                           ) : (
                             <span className="text-gray-300">—</span>
@@ -786,7 +944,7 @@ export default function SalaryPage() {
                         </td>
 
                         <td className="px-5 py-4 text-sm text-blue-600 font-bold whitespace-nowrap">
-                          NPR {row.total.toLocaleString()}
+                          NPR {fmt(row.total)}
                         </td>
                         <td className="px-5 py-4 whitespace-nowrap">
                           <div className="flex gap-2">
@@ -813,8 +971,9 @@ export default function SalaryPage() {
                       {t.grandTotal}
                     </td>
                     <td className="px-5 py-4 text-base font-bold text-blue-700 whitespace-nowrap">
-                      NPR {grandTotal.toLocaleString()}
+                      NPR {fmt(grandTotal)}
                     </td>
+                    <td className="px-5 py-4" />
                   </tr>
                 </tfoot>
               </table>
@@ -823,8 +982,9 @@ export default function SalaryPage() {
         </div>
       </div>
 
+      {/* Re-mounted on every open/close so it always starts from the latest saved settings */}
       <SalarySettingModal
-        key={JSON.stringify(settings)}
+        key={salaryModal ? "open" : "closed"}
         isOpen={salaryModal}
         onClose={() => setSalaryModal(false)}
         onSave={handleSaveSettings}

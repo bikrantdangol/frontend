@@ -398,7 +398,7 @@ const MONTHS = [
   "चैत्र",
 ];
 
-const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
+const API = process.env.NEXT_PUBLIC_API_URL || "https://mirmire.onrender.com";
 
 const TEXT = {
   en: {
@@ -435,6 +435,7 @@ const TEXT = {
     colBase: "Base Salary",
     colSSF: "Social Security Fund",
     colContribution: "Staff Contribution",
+    colSSFOffice: "SSF Office",
     colBonus: "Bonus",
     colOvertime: "Overtime (hrs)",
     colOvertimePay: "Overtime Pay",
@@ -474,6 +475,7 @@ const TEXT = {
     colBase: "आधार तलब",
     colSSF: "सामाजिक सुरक्षा कोष",
     colContribution: "कर्मचारी योगदान",
+    colSSFOffice: "SSF कार्यालय",
     colBonus: "बोनस",
     colOvertime: "ओभरटाइम (घण्टा)",
     colOvertimePay: "ओभरटाइम भुक्तानी",
@@ -486,6 +488,12 @@ const fmt = (value) =>
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
+
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+// SSF Office = Social Security Fund + Staff Contribution (display only)
+const ssfOffice = (r) =>
+  round2(Number(r?.socialSecurityFund || 0) + Number(r?.staffContribution || 0));
 
 const monthLabel = (month) => MONTHS[Number(month) - 1] || String(month);
 
@@ -551,19 +559,27 @@ export default function SalaryHistoryPage() {
       name: r.name,
       role: r.role,
       salary: r.baseSalary,
+      ssfOffice: ssfOffice(r),
       overtime: r.overtimePay,
       totalSalary: r.totalSalary,
     }));
-    sessionStorage.setItem(
-      "salarySheetData",
-      JSON.stringify({
-        month: monthLabel(period.nepaliMonth),
-        year: String(period.nepaliYear),
-        nepaliMonth: period.nepaliMonth,
-        settings: {},
-        rows,
-      }),
-    );
+    try {
+      sessionStorage.setItem(
+        "salarySheetData",
+        JSON.stringify({
+          mode: singleRecord ? "receipt" : "sheet",
+          month: monthLabel(period.nepaliMonth),
+          year: String(period.nepaliYear),
+          nepaliMonth: period.nepaliMonth,
+          settings: {},
+          rows,
+        }),
+      );
+    } catch (err) {
+      console.error("Could not store sheet data:", err);
+      window.alert("Could not open the sheet in this browser. Please try again.");
+      return;
+    }
     router.push("/admin/salary/sheet");
   };
 
@@ -744,6 +760,7 @@ export default function SalaryHistoryPage() {
                                 t.colBase,
                                 t.colSSF,
                                 t.colContribution,
+                                t.colSSFOffice,
                                 t.colBonus,
                                 t.colOvertime,
                                 t.colOvertimePay,
@@ -774,6 +791,7 @@ export default function SalaryHistoryPage() {
                                 <td className="px-4 py-3 text-sm text-gray-700 whitespace-nowrap">NPR {fmt(record.baseSalary)}</td>
                                 <td className="px-4 py-3 text-sm text-gray-700 whitespace-nowrap">NPR {fmt(record.socialSecurityFund)}</td>
                                 <td className="px-4 py-3 text-sm text-gray-700 whitespace-nowrap">NPR {fmt(record.staffContribution)}</td>
+                                <td className="px-4 py-3 text-sm text-gray-900 font-medium whitespace-nowrap">NPR {fmt(ssfOffice(record))}</td>
                                 <td className="px-4 py-3 text-sm text-emerald-600 whitespace-nowrap">NPR {fmt(record.bonus)}</td>
                                 <td className="px-4 py-3 text-sm text-gray-700 whitespace-nowrap">{fmt(record.overtimeHours)}</td>
                                 <td className="px-4 py-3 text-sm text-violet-600 whitespace-nowrap">NPR {fmt(record.overtimePay)}</td>

@@ -695,7 +695,7 @@
 //   );
 // }
 "use client";
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { useApp } from "../../../../lib/context";
 
@@ -720,6 +720,8 @@ const fmt = (value) =>
 const fmtHours = (value) =>
   Number(value || 0).toLocaleString("en-NP", { maximumFractionDigits: 2 });
 
+const round2 = (v) => Math.round((Number(v) + Number.EPSILON) * 100) / 100;
+
 const pick = (row, keys) => {
   for (const key of keys) {
     if (row && row[key] !== undefined && row[key] !== null) return row[key];
@@ -732,6 +734,14 @@ const ORG_NAME = "Mirmire Saving & Credit Co-operative Ltd.";
 const ORG_ADDRESS = "Tokha, Saraswati-2, Kathmandu";
 const ORG_TEL = "Tel: 01-5110048";
 
+// Period text: false = मंसिर 2083 (as stored / as in the sample image), true = Mangsir 2083
+const PERIOD_MONTH_IN_ENGLISH = false;
+
+const API = process.env.NEXT_PUBLIC_API_URL || "https://mirmire.onrender.com";
+
+const NP_MONTHS = ["बैशाख","जेठ","असार","श्रावण","भदौ","असोज","कार्तिक","मंसिर","पौष","माघ","फाल्गुन","चैत्र"];
+const EN_MONTHS = ["Baisakh","Jestha","Ashadh","Shrawan","Bhadra","Ashwin","Kartik","Mangsir","Poush","Magh","Falgun","Chaitra"];
+
 const PREPARED_BY = "Anjali Maharjan";
 const APPROVED_BY = "Bikram Dangol";
 
@@ -739,33 +749,74 @@ const COLUMNS = [
   { label: "Base Salary (NPR)", keys: ["baseSalary", "salary"] },
   { label: "Social Security Fund (20%)", keys: ["socialSecurityFund"] },
   { label: "Staff Contribution (11%)", keys: ["staffContribution"] },
+  {
+    label: "SSF Office",
+    keys: ["ssfOffice"],
+    // SSF + Staff Contribution (display only, not part of the total)
+    compute: (item) =>
+      round2(
+        Number(pick(item, ["socialSecurityFund"])) +
+          Number(pick(item, ["staffContribution"])),
+      ),
+  },
   { label: "Bonus (NPR)", keys: ["bonus"] },
   { label: "Overtime (Hrs)", keys: ["overtimeHours"], hours: true },
   { label: "Overtime Pay (NPR)", keys: ["overtimePay", "overtime"] },
   { label: "Total Salary (NPR)", keys: ["totalSalary", "total"], strong: true },
 ];
 
-// Page CSS: the sheet is forced to fit exactly ONE A4 page when printing.
+// Page CSS: only the sheet is printed, on one A4 page.
+// "@page margin: 0" makes the browser drop its own header/footer (date, title, URL, page numbers);
+// the 10mm white border is created with padding on the sheet itself.
 const pageCss = (landscape) => `
-@page { size: A4 ${landscape ? "landscape" : "portrait"}; margin: 10mm; }
+@page { size: A4 ${landscape ? "landscape" : "portrait"}; margin: 0; }
 @media print {
-  html, body { background: white !important; margin: 0 !important; padding: 0 !important; }
-  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  html, body {
+    background: #fff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+  /* hide every part of the website (sidebar, top bar, footer, buttons) except the sheet */
+  body *:not(.print-page):not(.print-page *):not(:has(.print-page)) {
+    display: none !important;
+  }
+  /* wrappers around the sheet: plain, unconstrained blocks */
+  body *:has(.print-page) {
+    display: block !important;
+    position: static !important;
+    width: auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    transform: none !important;
+    background: #fff !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
   .no-print { display: none !important; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .print-page {
+    display: block !important;
     box-shadow: none !important;
     border: none !important;
     border-radius: 0 !important;
     margin: 0 !important;
     width: 100% !important;
     min-height: 0 !important;
-    padding: 0 !important;
+    padding: 10mm !important;
+    box-sizing: border-box !important;
     overflow: visible !important;
-    page-break-after: avoid;
-    page-break-inside: avoid;
+    background: #fff !important;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
   }
-  .print-page table { page-break-inside: avoid; }
-  .print-page tr { page-break-inside: avoid; }
+  .print-page tr { break-inside: avoid; page-break-inside: avoid; }
   .print-page thead { display: table-header-group; }
 }
 `;
@@ -773,6 +824,7 @@ const pageCss = (landscape) => `
 export default function SalarySheetPage() {
   const router = useRouter();
   const { token } = useApp();
+  const [downloading, setDownloading] = useState(false);
 
   const raw = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   const ready = raw !== undefined;
@@ -787,7 +839,8 @@ export default function SalarySheetPage() {
   }, [raw]);
 
   const rows = data?.rows || [];
-  const isReceipt = rows.length === 1;
+  // "mode" is sent by the Entry page; older data (History page) has none -> fall back to row count
+  const isReceipt = data?.mode ? data.mode === "receipt" : rows.length === 1;
 
   useEffect(() => {
     const style = document.createElement("style");
@@ -823,7 +876,13 @@ export default function SalarySheetPage() {
   }
 
   // Date comes from the Salary Entry page (selected BS month & year)
-  const { month, year } = data;
+  const { year } = data;
+  const monthNumber =
+    Number(data.nepaliMonth) || NP_MONTHS.indexOf(data.month) + 1 || 0;
+  const month =
+    PERIOD_MONTH_IN_ENGLISH && monthNumber >= 1 && monthNumber <= 12
+      ? EN_MONTHS[monthNumber - 1]
+      : data.month;
   const row = rows[0] || {};
 
   // ─── Auto-compact sizing so more rows still fit on one page ───────────────
@@ -856,9 +915,11 @@ export default function SalarySheetPage() {
   });
 
   const handleDownload = async () => {
+    if (downloading) return;
+    setDownloading(true);
     try {
       const response = await fetch(
-        `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000"}/api/salary/receipt/${row.id || row.employee}/download?nepaliYear=${year}&nepaliMonth=${data.nepaliMonth}`,
+        `${API}/api/salary/receipt/${row.id || row.employee}/download?nepaliYear=${year}&nepaliMonth=${monthNumber}`,
         { headers: { Authorization: `Bearer ${token}` } },
       );
       if (!response.ok) throw new Error("Receipt download failed");
@@ -866,16 +927,18 @@ export default function SalarySheetPage() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = `salary-receipt-${row.name || "employee"}-${year}-${data.nepaliMonth}.pdf`;
+      link.download = `salary-receipt-${row.name || "employee"}-${year}-${monthNumber}.pdf`;
       link.click();
       URL.revokeObjectURL(url);
     } catch (error) {
       console.error(error);
       window.alert("Could not download this receipt. Please try again.");
+    } finally {
+      setDownloading(false);
     }
   };
 
-  const colValue = (item, col) => pick(item, col.keys);
+  const colValue = (item, col) => (col.compute ? col.compute(item) : pick(item, col.keys));
   const totals = COLUMNS.map((col) =>
     rows.reduce((sum, item) => sum + Number(colValue(item, col) || 0), 0),
   );
@@ -903,9 +966,10 @@ export default function SalarySheetPage() {
           {isReceipt && (
             <button
               onClick={handleDownload}
+              disabled={downloading}
               className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm transition-all shadow-md"
             >
-              Download Receipt
+              {downloading ? "Downloading…" : "Download Receipt"}
             </button>
           )}
           <button
