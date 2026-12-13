@@ -3,7 +3,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { useApp } from "../../../lib/context";
 import { useLang } from "../../../lib/LangContext";
-import { getTodayBS } from "../../../lib/calendar";
+import { getTodayBS, daysInBSMonth } from "../../../lib/calendar";
 import SalarySettingModal from "@/components/SalarySettingModal";
 
 const MONTHS = [
@@ -25,16 +25,28 @@ const YEARS = Array.from({ length: 10 }, (_, i) => String(2080 + i));
 
 const API = process.env.NEXT_PUBLIC_API_URL || "https://mirmire.onrender.com";
 
-// Default pay period = today's BS month/year (same calendar helper the Settings page uses)
+// Number of days in a BS month (falls back to 30 if the calendar helper can't tell)
+function daysIn(year, monthName) {
+  const m = MONTHS.indexOf(monthName) + 1;
+  try {
+    return daysInBSMonth(Number(year), m) || 30;
+  } catch {
+    return 30;
+  }
+}
+
+// Default date = today's BS year / month / day (same calendar helper the Settings page uses)
 function getDefaultPeriod() {
   try {
     const today = getTodayBS();
     const first = Number(YEARS[0]);
     const last = Number(YEARS[YEARS.length - 1]);
-    const year = Math.min(last, Math.max(first, Number(today.year)));
-    return { month: MONTHS[today.month - 1] || MONTHS[0], year: String(year) };
+    const year = String(Math.min(last, Math.max(first, Number(today.year))));
+    const month = MONTHS[today.month - 1] || MONTHS[0];
+    const day = Math.min(Math.max(1, Number(today.day) || 1), daysIn(year, month));
+    return { month, year, day: String(day) };
   } catch {
-    return { month: MONTHS[0], year: YEARS[0] };
+    return { month: MONTHS[0], year: YEARS[0], day: "1" };
   }
 }
 
@@ -63,6 +75,7 @@ const TEXT = {
     payPeriod: "Pay Period",
     monthLabel: "Month (BS)",
     yearLabel: "Year (BS)",
+    dayLabel: "Day (BS)",
     totalStaff: "Total Staff",
     employees: "employees",
     totalPayroll: "Total Payroll",
@@ -119,6 +132,7 @@ const TEXT = {
     payPeriod: "भुक्तानी अवधि",
     monthLabel: "महिना (बि.सं.)",
     yearLabel: "वर्ष (बि.सं.)",
+    dayLabel: "गते (बि.सं.)",
     totalStaff: "कुल कर्मचारी",
     employees: "कर्मचारी",
     totalPayroll: "कुल तलब",
@@ -248,6 +262,7 @@ export default function SalaryPage() {
 
   const [selectedMonth, setSelectedMonth] = useState(() => getDefaultPeriod().month);
   const [selectedYear, setSelectedYear] = useState(() => getDefaultPeriod().year);
+  const [selectedDay, setSelectedDay] = useState(() => getDefaultPeriod().day);
   const [salaryModal, setSalaryModal] = useState(false);
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -388,7 +403,14 @@ export default function SalaryPage() {
     setDirty(false);
     setBanner(null);
     setter(e.target.value);
+    // keep the day valid for the new month (e.g. 32 -> 30)
+    const nextMonth = setter === setSelectedMonth ? e.target.value : selectedMonth;
+    const nextYear = setter === setSelectedYear ? e.target.value : selectedYear;
+    setSelectedDay((d) => String(Math.min(Number(d) || 1, daysIn(nextYear, nextMonth))));
   };
+
+  // The day is only the date printed on the sheet: no reload, nothing to discard.
+  const changeDay = (e) => setSelectedDay(e.target.value);
 
   // Salary formula is unchanged: salary - staffContribution + bonus + overtime.
   // Amounts are rounded to 2 decimals exactly like the backend so UI and saved totals match.
@@ -444,6 +466,7 @@ export default function SalaryPage() {
       month: selectedMonth,
       year: selectedYear,
       nepaliMonth: MONTHS.indexOf(selectedMonth) + 1,
+      day: Number(selectedDay),
       settings,
       rows: computed.map(({ user: u, row }) => ({
         id: u._id,
@@ -529,6 +552,7 @@ export default function SalaryPage() {
         mode: "receipt",
         month: selectedMonth,
         year: selectedYear,
+        day: Number(selectedDay),
         settings,
         nepaliMonth: monthIndex,
         rows: [
@@ -702,6 +726,26 @@ export default function SalaryPage() {
                 {YEARS.map((y) => (
                   <option key={y} value={y}>
                     {y}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label className="text-xs text-gray-500 font-medium">
+                {t.dayLabel}
+              </label>
+              <select
+                value={selectedDay}
+                onChange={changeDay}
+                className="bg-white border border-gray-200 rounded-xl px-4 py-2.5 text-gray-800 text-sm focus:outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100 transition-all min-w-[100px] cursor-pointer shadow-sm"
+              >
+                {Array.from(
+                  { length: daysIn(selectedYear, selectedMonth) },
+                  (_, i) => String(i + 1),
+                ).map((d) => (
+                  <option key={d} value={d}>
+                    {d}
                   </option>
                 ))}
               </select>
